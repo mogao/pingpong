@@ -1,0 +1,19 @@
+# Ping-Pong 全局配置
+
+# 全局配置
+global:
+  heartbeat_interval: 30      # PM 检查间隔（秒）
+  timeout_seconds: 300        # 单轮超时时间
+  notification_channel: "feishu"  # 通知渠道
+
+# Agent Claude 设置文件
+agent_settings:
+  pm: "config/pm_settings.json"
+  worker: "config/worker_settings.json"
+  reviewer: "config/reviewer_settings.json"
+
+# 阶段默认配置
+stage_defaults:
+  default_max_rounds: 5      # 默认最大轮数
+  early_exit_threshold: 1.0  # 达标阈值（1.0 = 必须刚好达到 target）
+  consecutive_pass_count: 2   # 连续达标多少次后进入下一阶段

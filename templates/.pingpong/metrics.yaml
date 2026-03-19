@@ -1,0 +1,201 @@
+name: "软件开发工作流"
+description: "适用于软件研发项目的阶段性评审机制"
+
+stages:
+  - name: "需求分析"
+    max_rounds: 5
+    metrics:
+      - name: "完整性"
+        weight: 0.3
+        max_score: 10
+        target: 8
+        description: "需求覆盖业务场景、用户故事、验收标准、非功能需求"
+      - name: "清晰度"
+        weight: 0.3
+        max_score: 10
+        target: 8
+        description: "需求描述无歧义、可执行、有优先级"
+      - name: "可行性"
+        weight: 0.2
+        max_score: 10
+        target: 7
+        description: "技术可行性、资源充足、风险可控"
+      - name: "需求管理"
+        weight: 0.2
+        max_score: 10
+        target: 7
+        description: "基线管理、变更管理、需求跟踪机制完善"
+
+  - name: "架构设计"
+    max_rounds: 5
+    metrics:
+      - name: "架构完整性"
+        weight: 0.2
+        max_score: 10
+        target: 8
+        description: "技术选型、分层架构、模块划分、接口设计、数据架构、部署架构"
+      - name: "高可用设计"
+        weight: 0.15
+        max_score: 10
+        target: 7
+        description: "冗余设计、故障检测、故障转移、恢复机制"
+      - name: "可扩展性"
+        weight: 0.1
+        max_score: 10
+        target: 7
+        description: "水平/垂直扩展能力、模块解耦、接口预留"
+      - name: "性能设计"
+        weight: 0.1
+        max_score: 10
+        target: 7
+        description: "预估性能指标、缓存策略、负载均衡、异步处理"
+      - name: "安全性设计"
+        weight: 0.15
+        max_score: 10
+        target: 8
+        description: "身份认证、访问控制、数据加密、安全传输、日志审计"
+      - name: "可维护性"
+        weight: 0.1
+        max_score: 10
+        target: 7
+        description: "模块化程度、依赖管理、配置外部化、监控可观测性"
+      - name: "交互设计"
+        weight: 0.1
+        max_score: 10
+        target: 7
+        description: "用户流程设计、页面跳转逻辑、操作反馈、异常提示设计"
+      - name: "数据架构"
+        weight: 0.1
+        max_score: 10
+        target: 7
+        description: "数据库选型、表结构设计、缓存策略、数据迁移方案"
+
+  - name: "界面原型设计"
+    max_rounds: 5
+    metrics:
+      - name: "原型完整性"
+        weight: 0.25
+        max_score: 10
+        target: 8
+        description: "核心页面原型完整，主要流程可交互演示"
+      - name: "界面布局"
+        weight: 0.2
+        max_score: 10
+        target: 7
+        description: "信息层级清晰、布局合理、符合使用习惯"
+      - name: "交互流程"
+        weight: 0.2
+        max_score: 10
+        target: 8
+        description: "操作路径顺畅、反馈及时、无冗余步骤"
+      - name: "视觉规范"
+        weight: 0.15
+        max_score: 10
+        target: 7
+        description: "色彩、字体、图标、间距规范统一"
+      - name: "可用性"
+        weight: 0.2
+        max_score: 10
+        target: 7
+        description: "符合目标用户习惯、易用性好、无使用障碍"
+
+  - name: "编码实现"
+    max_rounds: 8
+    metrics:
+      - name: "功能正确性"
+        weight: 0.3
+        max_score: 10
+        target: 9
+        description: "功能符合需求、边界处理完整、无bug"
+      - name: "代码规范"
+        weight: 0.15
+        max_score: 10
+        target: 8
+        description: "遵循团队规范、命名清晰、格式统一"
+      - name: "可读性"
+        weight: 0.1
+        max_score: 10
+        target: 7
+        description: "逻辑清晰、注释适当、文档完整"
+      - name: "测试覆盖"
+        weight: 0.2
+        max_score: 10
+        target: 8
+        description: "单元测试覆盖率、集成测试、自动化测试"
+      - name: "安全性"
+        weight: 0.15
+        max_score: 10
+        target: 8
+        description: "无SQL注入/XSS等常见漏洞、敏感信息处理规范"
+      - name: "版本控制"
+        weight: 0.1
+        max_score: 10
+        target: 8
+        description: "Git工作流规范、提交信息清晰、分支管理"
+
+  - name: "代码评审"
+    max_rounds: 3
+    metrics:
+      - name: "代码质量"
+        weight: 0.35
+        max_score: 10
+        target: 8
+        description: "无重大代码异味、技术债务可控、无安全隐患"
+      - name: "评审深度"
+        weight: 0.35
+        max_score: 10
+        target: 7
+        description: "发现潜在bug、逻辑问题、提出建设性建议"
+      - name: "评审效率"
+        weight: 0.3
+        max_score: 10
+        target: 7
+        description: "评审及时、反馈建设性、推进顺畅"
+
+  - name: "测试验证"
+    max_rounds: 3
+    metrics:
+      - name: "功能测试"
+        weight: 0.35
+        max_score: 10
+        target: 9
+        description: "功能测试用例全部通过、符合验收标准"
+      - name: "回归测试"
+        weight: 0.25
+        max_score: 10
+        target: 9
+        description: "相关功能回归测试通过"
+      - name: "性能测试"
+        weight: 0.2
+        max_score: 10
+        target: 7
+        description: "响应时间、并发能力、吞吐量达标"
+      - name: "安全测试"
+        weight: 0.2
+        max_score: 10
+        target: 8
+        description: "安全扫描通过、无高危漏洞"
+
+  - name: "部署发布"
+    max_rounds: 2
+    metrics:
+      - name: "部署成功率"
+        weight: 0.3
+        max_score: 10
+        target: 10
+        description: "一次性部署成功、无回滚"
+      - name: "文档完整性"
+        weight: 0.25
+        max_score: 10
+        target: 8
+        description: "部署文档、变更说明、rollback方案、用户手册"
+      - name: "监控告警"
+        weight: 0.2
+        max_score: 10
+        target: 8
+        description: "关键指标监控到位、告警配置正确、可观测性完善"
+      - name: "运维交接"
+        weight: 0.25
+        max_score: 10
+        target: 8
+        description: "运维手册、故障处理流程、应急响应机制"

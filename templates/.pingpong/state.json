@@ -1,0 +1,14 @@
+{
+  "project_name": "",
+  "current_work": "",
+  "current_stage": 0,
+  "current_round": 0,
+  "stage_status": "not_started",
+  "worker_status": "idle",
+  "reviewer_status": "idle",
+  "stage_scores": {},
+  "last_ping_id": 0,
+  "last_pong_id": 0,
+  "stage_history": [],
+  "updated_at": ""
+}

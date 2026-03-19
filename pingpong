@@ -1,0 +1,667 @@
+#!/usr/bin/env python3
+"""
+Ping-Pong 工作流 CLI 工具
+
+基于 Worker-Reviewer 对等评审的 AI 工作流自动化工具。
+
+首次运行会自动进入交互式初始化。
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import queue
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+VERSION = "0.1.0"
+
+# 工具目录
+TOOL_DIR = Path.home() / ".local" / "share" / "pingpong"
+TEMPLATE_DIR = TOOL_DIR / "templates" / ".pingpong"
+
+
+def get_timestamp() -> str:
+    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+
+
+def find_project_root() -> Optional[Path]:
+    """从当前目录向上查找 .pingpong 目录"""
+    cwd = Path.cwd()
+    for parent in [cwd] + list(cwd.parents):
+        if (parent / ".pingpong").exists():
+            return parent
+    return None
+
+
+def get_project_path() -> Optional[Path]:
+    """获取项目路径"""
+    env_path = os.environ.get("PINGPONG_PROJECT")
+    if env_path:
+        return Path(env_path)
+    return find_project_root()
+
+
+def copy_template_dir(src: Path, dst: Path):
+    """复制模板目录"""
+    if dst.exists():
+        return False
+    
+    def copy_recursive(src: Path, dst: Path):
+        dst.mkdir(parents=True, exist_ok=True)
+        for item in src.iterdir():
+            dst_item = dst / item.name
+            if item.is_dir():
+                copy_recursive(item, dst_item)
+            else:
+                shutil.copy2(item, dst_item)
+    
+    copy_recursive(src, dst)
+    return True
+
+
+def init_project(project_path: Path, project_name: str):
+    """初始化项目"""
+    pingpong_dir = project_path / ".pingpong"
+    
+    if not copy_template_dir(TEMPLATE_DIR, pingpong_dir):
+        print(f"错误: {pingpong_dir} 已存在")
+        return False
+    
+    # 初始化 state.json
+    state_file = pingpong_dir / "state.json"
+    with open(state_file, "r") as f:
+        state = json.load(f)
+    state["project_name"] = project_name
+    state["updated_at"] = get_timestamp()
+    
+    # 初始化 ping_pong.log
+    log_file = pingpong_dir / "ping_pong.log"
+    with open(log_file, "w") as f:
+        f.write(json.dumps({
+            "type": "header", "version": "1.0", "created": get_timestamp()
+        }, ensure_ascii=False) + "\n")
+    
+    with open(state_file, "w") as f:
+        json.dump(state, f, indent=2, ensure_ascii=False)
+    
+    return True
+
+
+def load_state(project_path: Path) -> dict:
+    """加载状态文件"""
+    state_file = project_path / ".pingpong" / "state.json"
+    with open(state_file, "r") as f:
+        return json.load(f)
+
+
+def save_state(project_path: Path, state: dict):
+    """保存状态文件"""
+    state["updated_at"] = get_timestamp()
+    state_file = project_path / ".pingpong" / "state.json"
+    with open(state_file, "w") as f:
+        json.dump(state, f, indent=2, ensure_ascii=False)
+
+
+def get_next_id(log_file: Path) -> int:
+    """获取下一条记录的 ID"""
+    if not log_file.exists():
+        return 1
+    max_id = 0
+    with open(log_file, "r") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+                if "id" in record:
+                    max_id = max(max_id, record["id"])
+            except json.JSONDecodeError:
+                continue
+    return max_id + 1
+
+
+def read_last_records(log_file: Path, count: int = 10) -> list:
+    """读取最近 N 条记录"""
+    if not log_file.exists():
+        return []
+    records = []
+    with open(log_file, "r") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                try:
+                    records.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    return records[-count:]
+
+
+def get_latest_ping(log_file: Path) -> Optional[dict]:
+    for record in reversed(read_last_records(log_file, 100)):
+        if record.get("type") == "ping":
+            return record
+    return None
+
+
+def get_latest_pong(log_file: Path) -> Optional[dict]:
+    for record in reversed(read_last_records(log_file, 100)):
+        if record.get("type") == "pong":
+            return record
+    return None
+
+
+def show_status(project_path: Path):
+    """显示状态"""
+    state = load_state(project_path)
+    log_file = project_path / ".pingpong" / "ping_pong.log"
+    latest_ping = get_latest_ping(log_file)
+    latest_pong = get_latest_pong(log_file)
+    
+    print(f"\n{'='*50}")
+    print(f"项目: {state['project_name']}")
+    print(f"{'='*50}")
+    print(f"当前阶段: {state['current_stage']} ({state['stage_status']})")
+    print(f"当前轮次: {state['current_round']}")
+    print(f"Worker: {state['worker_status']}")
+    print(f"Reviewer: {state['reviewer_status']}")
+    print(f"\n当前工作: {state['current_work'] or '(未设置)'}")
+    
+    if latest_ping:
+        print(f"\n最新 Ping: #{latest_ping['id']} - {latest_ping.get('summary', '')}")
+    if latest_pong:
+        status_icon = "✅" if latest_pong.get('passed') else "❌"
+        print(f"最新 Pong: #{latest_pong['id']} - {status_icon} score={latest_pong.get('overall_score', 0):.2f}")
+    
+    if state["stage_scores"]:
+        print(f"\n当前评分:")
+        for metric, score in state["stage_scores"].items():
+            print(f"  - {metric}: {score}")
+    print(f"{'='*50}\n")
+
+
+def show_log(project_path: Path, count: int = 10):
+    """显示记录"""
+    log_file = project_path / ".pingpong" / "ping_pong.log"
+    records = read_last_records(log_file, count)
+    
+    if not records:
+        print("暂无记录")
+        return
+    
+    print(f"\n最近 {len(records)} 条记录:")
+    for r in records:
+        if "type" not in r:
+            continue
+        if r["type"] == "ping":
+            print(f"  #{r['id']} 📤 [ping] stage={r.get('stage')} - {r.get('summary', '')}")
+        elif r["type"] == "pong":
+            status = "✅" if r.get('passed') else "❌"
+            print(f"  #{r['id']} 📥 [pong] score={r.get('overall_score', 0):.2f} {status}")
+
+
+def set_current_work(project_path: Path, work: str):
+    """设置当前工作"""
+    state = load_state(project_path)
+    state["current_work"] = work
+    save_state(project_path, state)
+    print(f"✅ current_work 已设置: {work}")
+
+
+def start_stage(project_path: Path, stage_index: int = 1):
+    """开始阶段"""
+    if stage_index < 1:
+        print("错误: 阶段编号从 1 开始")
+        return
+    
+    state = load_state(project_path)
+    state["current_stage"] = stage_index
+    state["current_round"] = 1
+    state["stage_status"] = "in_progress"
+    state["worker_status"] = "idle"
+    state["reviewer_status"] = "idle"
+    save_state(project_path, state)
+    
+    metrics_file = project_path / ".pingpong" / "metrics.yaml"
+    stage_name = f"阶段{stage_index}"
+    if metrics_file.exists():
+        try:
+            import yaml
+            with open(metrics_file, "r") as f:
+                metrics = yaml.safe_load(f)
+            if metrics and "stages" in metrics:
+                idx = stage_index - 1
+                if 0 <= idx < len(metrics["stages"]):
+                    stage_name = metrics["stages"][idx].get("name", stage_name)
+        except:
+            pass
+    
+    print(f"✅ 开始 {stage_name}")
+
+
+def call_claude(system_prompt: str, user_prompt: str, settings: dict, project_path: Path) -> int:
+    """调用 Claude CLI"""
+    cmd = [
+        "claude", "-p",
+        "--verbose",
+        "--output-format", "stream-json",
+        "--permission-mode", "bypassPermissions",
+        "--add-dir", str(project_path)
+    ]
+    if "model" in settings:
+        cmd.extend(["--model", settings["model"]])
+    if "thinking" in settings and settings["thinking"].get("type"):
+        cmd.extend(["--thinking", settings["thinking"]["type"]])
+    
+    sys.stdout.flush()
+    
+    try:
+        process = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, bufsize=1, cwd=str(project_path)
+        )
+        
+        output_queue = queue.Queue()
+        
+        def read_output(pipe, queue):
+            try:
+                for line in pipe:
+                    if line:
+                        queue.put(('line', line))
+            except:
+                pass
+            finally:
+                queue.put(('done', None))
+        
+        reader = threading.Thread(target=read_output, args=(process.stdout, output_queue))
+        reader.daemon = True
+        reader.start()
+        
+        process.stdin.write(f"{system_prompt}\n\n---\n\n{user_prompt}")
+        process.stdin.close()
+        
+        while True:
+            try:
+                msg_type, data = output_queue.get(timeout=600)
+                if msg_type == 'done':
+                    break
+                if msg_type == 'error':
+                    continue
+                try:
+                    json_data = json.loads(data)
+                    if json_data.get('type') == 'assistant':
+                        for content in json_data.get('message', {}).get('content', []):
+                            if content.get('type') == 'text':
+                                text = content.get('text', '')
+                                if text:
+                                    sys.stdout.write(text)
+                                    sys.stdout.flush()
+                except json.JSONDecodeError:
+                    pass
+            except queue.Empty:
+                print("\n超时 (10 分钟)")
+                process.kill()
+                return 1
+        
+        process.wait()
+        reader.join(timeout=5)
+        print()
+        return process.returncode
+    except Exception as e:
+        print(f"执行错误: {e}")
+        return 1
+
+
+def run_worker(project_path: Path):
+    """运行 Worker"""
+    state = load_state(project_path)
+    state["worker_status"] = "working"
+    save_state(project_path, state)
+    
+    config_dir = project_path / ".pingpong" / "config"
+    settings_file = config_dir / "worker_settings.json"
+    prompt_file = config_dir / "worker_prompt.md"
+    
+    if not settings_file.exists() or not prompt_file.exists():
+        print("错误: 配置文件不存在")
+        return
+    
+    with open(settings_file, "r") as f:
+        settings = json.load(f)
+    with open(prompt_file, "r") as f:
+        system_prompt = f.read()
+    
+    system_prompt = system_prompt.replace("{PROJECT_ROOT}", str(project_path.resolve()))
+    
+    user_prompt = """请执行 Worker 任务：
+1. 读取 .pingpong/state.json 中的 current_work
+2. 读取 .pingpong/metrics.yaml，了解当前阶段的指标要求
+3. 执行工作，将结果写入 .pingpong/works/work_N.md
+4. 在 .pingpong/ping_pong.log 追加 ping 记录
+
+完成后直接退出。"""
+    
+    print("🚀 启动 Worker...")
+    exit_code = call_claude(system_prompt, user_prompt, settings, project_path)
+    
+    state = load_state(project_path)
+    state["worker_status"] = "completed" if exit_code == 0 else "failed"
+    save_state(project_path, state)
+    print("✅ Worker 完成" if exit_code == 0 else f"❌ Worker 失败")
+
+
+def run_reviewer(project_path: Path):
+    """运行 Reviewer"""
+    state = load_state(project_path)
+    state["reviewer_status"] = "reviewing"
+    save_state(project_path, state)
+    
+    config_dir = project_path / ".pingpong" / "config"
+    settings_file = config_dir / "reviewer_settings.json"
+    prompt_file = config_dir / "reviewer_prompt.md"
+    
+    if not settings_file.exists() or not prompt_file.exists():
+        print("错误: 配置文件不存在")
+        return
+    
+    with open(settings_file, "r") as f:
+        settings = json.load(f)
+    with open(prompt_file, "r") as f:
+        system_prompt = f.read()
+    
+    system_prompt = system_prompt.replace("{PROJECT_ROOT}", str(project_path.resolve()))
+    
+    user_prompt = """请执行 Reviewer 任务：
+1. 读取 .pingpong/ping_pong.log，找到最新的 ping 记录
+2. 读取该 ping 对应的 work 文件
+3. 读取 .pingpong/metrics.yaml，了解评分指标
+4. 评审并打分，将结果写入 .pingpong/reviews/review_N.md
+5. 在 .pingpong/ping_pong.log 追加 pong 记录
+
+完成后直接退出。"""
+    
+    print("🔍 启动 Reviewer...")
+    exit_code = call_claude(system_prompt, user_prompt, settings, project_path)
+    
+    state = load_state(project_path)
+    state["reviewer_status"] = "completed" if exit_code == 0 else "failed"
+    save_state(project_path, state)
+    print("✅ Reviewer 完成" if exit_code == 0 else f"❌ Reviewer 失败")
+
+
+def interactive_mode(project_path: Path):
+    """交互模式"""
+    print("\n🔄 Ping-Pong 交互模式")
+    print("输入 'help' 查看帮助，'exit' 退出\n")
+    
+    while True:
+        try:
+            cmd = input("pingpong> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\n")
+            break
+        
+        if not cmd:
+            continue
+        
+        if cmd in ["exit", "quit", "q"]:
+            print("再见!")
+            break
+        
+        if cmd == "help":
+            print("""
+可用命令:
+  init <name>              初始化项目 (或重命名)
+  start [stage]            开始阶段
+  work <desc>              设置当前工作
+  run worker               运行 Worker
+  run reviewer             运行 Reviewer
+  next                     自动进入下一步
+  status                   查看状态
+  log [n]                 查看最近 n 条记录
+  exit                     退出
+""")
+            continue
+        
+        parts = cmd.split(None, 1)
+        main_cmd = parts[0]
+        args = parts[1] if len(parts) > 1 else ""
+        
+        try:
+            if main_cmd == "init":
+                if args:
+                    state = load_state(project_path)
+                    state["project_name"] = args
+                    save_state(project_path, state)
+                    print(f"✅ 项目名称已更新: {args}")
+                else:
+                    print("用法: init <项目名称>")
+                    
+            elif main_cmd == "start":
+                if not args:
+                    state = load_state(project_path)
+                    if state["stage_status"] == "not_started":
+                        start_stage(project_path, 1)
+                    else:
+                        print(f"请使用 'start [n]' 指定阶段号，例如 'start {state["current_stage"]}'")
+                        print("或使用 'next' 自动进入下一步")
+                else:
+                    stage = int(args)
+                    start_stage(project_path, stage)
+                
+            elif main_cmd == "work" and args:
+                set_current_work(project_path, args)
+                
+            elif main_cmd == "run":
+                if args == "worker":
+                    run_worker(project_path)
+                elif args == "reviewer":
+                    run_reviewer(project_path)
+                else:
+                    print("用法: run worker|reviewer")
+                    
+            elif main_cmd == "status":
+                show_status(project_path)
+                
+            elif main_cmd == "log":
+                count = int(args) if args else 10
+                show_log(project_path, count)
+                
+            elif main_cmd == "next":
+                next_step(project_path)
+                
+            else:
+                print(f"未知命令: {main_cmd}")
+                
+        except Exception as e:
+            print(f"错误: {e}")
+
+
+def next_step(project_path: Path):
+    """根据当前状态决定下一步"""
+    state = load_state(project_path)
+    log_file = project_path / ".pingpong" / "ping_pong.log"
+    current_stage = state["current_stage"]
+    
+    if state["stage_status"] == "not_started":
+        print("请先使用 'start [stage]' 开始一个阶段")
+        return
+    
+    # 获取当前阶段的最新 ping/pong
+    all_records = read_last_records(log_file, 100)
+    latest_ping = None
+    latest_pong = None
+    for r in reversed(all_records):
+        if r.get("stage") == current_stage:
+            if r.get("type") == "ping" and latest_ping is None:
+                latest_ping = r
+            elif r.get("type") == "pong" and latest_pong is None:
+                latest_pong = r
+    
+    if not latest_ping:
+        print("→ 运行 Worker")
+        run_worker(project_path)
+    elif latest_pong and latest_pong.get("ping_id") == latest_ping.get("id"):
+        if latest_pong.get("passed"):
+            # 自动进入下一阶段
+            state["current_stage"] = current_stage + 1
+            state["current_round"] = 1
+            state["stage_status"] = "in_progress"
+            state["worker_status"] = "idle"
+            state["reviewer_status"] = "idle"
+            save_state(project_path, state)
+            
+            # 显示阶段名称
+            metrics_file = project_path / ".pingpong" / "metrics.yaml"
+            stage_name = f"阶段{current_stage + 1}"
+            if metrics_file.exists():
+                try:
+                    import yaml
+                    with open(metrics_file, "r") as f:
+                        metrics = yaml.safe_load(f)
+                    if metrics and "stages" in metrics:
+                        idx = current_stage  # 因为 current_stage 已经 +1 了
+                        if 0 <= idx < len(metrics["stages"]):
+                            stage_name = metrics["stages"][idx].get("name", stage_name)
+                except:
+                    pass
+            
+            print(f"✅ 阶段 {current_stage} 通过 (score={latest_pong.get('overall_score', 0):.2f})")
+            print(f"→ 自动进入 {stage_name}")
+        else:
+            print(f"❌ 本轮未通过 (score={latest_pong.get('overall_score', 0):.2f})")
+            print("→ 运行 Worker 修订")
+            state = load_state(project_path)
+            state["current_round"] += 1
+            save_state(project_path, state)
+            run_worker(project_path)
+    else:
+        print("→ 运行 Reviewer")
+        run_reviewer(project_path)
+
+
+def first_time_setup(project_path: Path):
+    """首次使用引导"""
+    print("""
+╔════════════════════════════════════════════════════════════╗
+║           Ping-Pong 工作流系统 - 首次使用引导              ║
+╚════════════════════════════════════════════════════════════╝
+""")
+    
+    # 获取项目名称
+    default_name = project_path.name
+    name = input(f"请输入项目名称 (默认: {default_name}): ").strip()
+    if not name:
+        name = default_name
+    
+    # 初始化
+    print(f"\n正在初始化项目...")
+    if init_project(project_path, name):
+        print(f"✅ 项目 '{name}' 已初始化!")
+        print(f"""
+📁 项目结构已创建:
+   {project_path}/.pingpong/
+
+📝 下一步:
+   1. 编辑 .pingpong/metrics.yaml 定义指标
+   2. 使用 'start 1' 开始阶段 1
+   3. 使用 'work <描述>' 设置当前工作
+   4. 使用 'run worker' 开始工作
+""")
+    else:
+        print("初始化失败")
+
+
+def main():
+    # 解析参数
+    parser = argparse.ArgumentParser(description="Ping-Pong 工作流 CLI")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+    
+    subparsers = parser.add_subparsers(dest="command", help="子命令")
+    
+    init_parser = subparsers.add_parser("init", help="初始化项目")
+    init_parser.add_argument("name", nargs="?", help="项目名称")
+    
+    start_parser = subparsers.add_parser("start", help="开始阶段")
+    start_parser.add_argument("stage", nargs="?", type=int, default=1)
+    
+    work_parser = subparsers.add_parser("work", help="设置当前工作")
+    work_parser.add_argument("description", help="工作描述")
+    
+    run_parser = subparsers.add_parser("run", help="运行")
+    run_parser.add_argument("role", choices=["worker", "reviewer"])
+    
+    subparsers.add_parser("status", help="状态")
+    log_parser = subparsers.add_parser("log", help="记录")
+    log_parser.add_argument("count", nargs="?", type=int, default=10)
+    subparsers.add_parser("interactive", help="交互模式")
+    subparsers.add_parser("next", help="下一步")
+    
+    args = parser.parse_args()
+    
+    # 无参数运行
+    if args.command is None:
+        project_path = get_project_path()
+        if project_path and (project_path / ".pingpong").exists():
+            interactive_mode(project_path)
+        else:
+            # 尝试在当前目录初始化
+            project_path = Path.cwd()
+            if (project_path / ".pingpong").exists():
+                interactive_mode(project_path)
+            else:
+                first_time_setup(project_path)
+        return
+    
+    # interactive 别名
+    if args.command == "interactive":
+        project_path = get_project_path()
+        if not project_path:
+            project_path = Path.cwd()
+        interactive_mode(project_path)
+        return
+    
+    # 需要项目路径的命令
+    project_path = get_project_path()
+    
+    if args.command == "init":
+        project_path = Path.cwd()
+        name = args.name or project_path.name
+        if init_project(project_path, name):
+            print(f"✅ 项目 '{name}' 已初始化")
+        interactive_mode(project_path)
+        return
+    
+    if not project_path:
+        print("错误: 未找到项目 (请在项目目录内运行)")
+        sys.exit(1)
+    
+    if not (project_path / ".pingpong").exists():
+        print("错误: 未初始化项目，请先运行 'pingpong init <name>'")
+        sys.exit(1)
+    
+    if args.command == "start":
+        start_stage(project_path, args.stage)
+    elif args.command == "work":
+        set_current_work(project_path, args.description)
+    elif args.command == "run":
+        if args.role == "worker":
+            run_worker(project_path)
+        else:
+            run_reviewer(project_path)
+    elif args.command == "status":
+        show_status(project_path)
+    elif args.command == "log":
+        show_log(project_path, args.count)
+    elif args.command == "next":
+        next_step(project_path)
+
+
+if __name__ == "__main__":
+    main()
